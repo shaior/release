@@ -1,0 +1,48 @@
+ref:
+  as: telcov10n-functional-cnf-ran-arm-ibx-target-preinstall
+  from_image:
+    namespace: telcov10n-ci
+    name: eco-ci-cd
+    tag: eco-ci-cd
+  commands: telcov10n-functional-cnf-ran-arm-ibx-target-preinstall-commands.sh
+  timeout: 4h
+  grace_period: 5m
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  env:
+  - name: TARGET_CLUSTER_NAME
+    default: ""
+    documentation: Target hub name used to locate its kubeconfig on the target bastion.
+  - name: VERSION
+    default: "4.20"
+    documentation: Release family used for Git paths and the seed image tag.
+  - name: MIRROR_REGISTRY
+    default: "disconnected.registry.local:5000"
+    documentation: Target registry containing the mirrored seed image.
+  - name: TARGET_SPOKE_CLUSTER
+    default: ""
+    documentation: Target ARM spoke cluster name.
+  - name: ZTP_GIT_REPO
+    default: "https://gitlab.cee.redhat.com/telcov10n/ztp-site-configs-ci.git"
+    documentation: GitLab repository containing the target ClusterInstance and preinstall template.
+  - name: IBU_ARM_IBX
+    default: "true"
+    documentation: Use the ARM lane's shared hub inventory and generated seed.
+  - name: ZTP_GIT_BRANCH
+    default: ""
+    documentation: ZTP branch containing the target hardware configuration.
+  - name: ZTP_TARGET_CLUSTERS_PATH
+    default: ""
+    documentation: Target ClusterInstance directory containing the preinstall template.
+  credentials:
+  - namespace: test-credentials
+    name: telcov10n-ansible-group-all
+    mount_path: /var/group_variables/common/all
+  - namespace: test-credentials
+    name: telcov10n-ansible-kni-qe-133-spoke
+    mount_path: /var/host_variables/kni-qe-133/spoke-master0
+  documentation: |-
+    Run the IBI preinstall suite on the ARM target after cleanup using the seed
+    generated on the same bastion and the target's ZTP preinstall template.

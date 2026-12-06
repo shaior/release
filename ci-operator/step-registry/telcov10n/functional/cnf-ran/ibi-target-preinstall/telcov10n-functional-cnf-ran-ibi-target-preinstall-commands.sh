@@ -9,10 +9,36 @@ cleanup() {
 
 validate_inputs() {
   : "${TARGET_CLUSTER_NAME:?TARGET_CLUSTER_NAME is required}"
-  # Consume the seed version and pinned inputs recorded by earlier steps.
-  SEED_VERSION=$(<"${SHARED_DIR}/ibi-seed-version")
-  SEED_DIGEST=$(<"${SHARED_DIR}/ibi-seed-digest")
-  GIT_REVISION=$(<"${SHARED_DIR}/ibi-seed-git-revision")
+  if [[ ${IBU_ARM_IBX:-false} == true ]]; then
+    SEED_VERSION=$(jq -er '.seed.version | strings | select(length > 0)' "${SHARED_DIR}/arm-ibx-releases.json")
+    local tagged_image
+    tagged_image=$(<"${SHARED_DIR}/arm-ibx-seed-image")
+    [[ "${tagged_image}" == "${MIRROR_REGISTRY}/arm-ibx/seed:${VERSION}" ]]
+    # The disconnected registry is reachable from the bastion. Use the hub pull
+    # secret there and return only the digest to the CI container.
+    local hub_config="/home/telcov10n/project/generated/${TARGET_CLUSTER_NAME}/auth/kubeconfig"
+    local remote_args
+    printf -v remote_args ' %q' "${hub_config}" "${tagged_image}"
+    SEED_DIGEST=$(ssh -o BatchMode=yes -o StrictHostKeyChecking=no -i "${ANSIBLE_PRIVATE_KEY_FILE}" \
+      "${BASTION_USER}@${BASTION_IP}" "bash -s --${remote_args}" <<'REMOTE'
+set -euo pipefail
+umask 077
+authfile=$(mktemp)
+trap 'rm -f -- "$authfile"' EXIT
+oc --kubeconfig "$1" -n openshift-config get secret pull-secret -o 'jsonpath={.data.\.dockerconfigjson}' |
+  base64 -d > "$authfile"
+skopeo --override-arch arm64 inspect --tls-verify=false --authfile "$authfile" --format '{{.Digest}}' "docker://$2"
+REMOTE
+)
+    : "${ZTP_TARGET_CLUSTERS_PATH:?Missing ARM target ClusterInstance directory}"
+    GIT_REVISION=$(git ls-remote --exit-code "${ZTP_GIT_REPO}" "refs/heads/${ZTP_GIT_BRANCH:?}" | cut -f1)
+    SEED_IMAGE="${tagged_image%:*}@${SEED_DIGEST}"
+  else
+    SEED_VERSION=$(<"${SHARED_DIR}/ibi-seed-version")
+    SEED_DIGEST=$(<"${SHARED_DIR}/ibi-seed-digest")
+    GIT_REVISION=$(<"${SHARED_DIR}/ibi-seed-git-revision")
+    SEED_IMAGE="${MIRROR_REGISTRY}/ibu/seed@${SEED_DIGEST}"
+  fi
 
   # The playbook validates the full version, registry and generated URLs.
   [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+$ ]]
@@ -22,19 +48,19 @@ validate_inputs() {
   fi
   [[ "$SEED_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
   [[ "$GIT_REVISION" =~ ^[a-f0-9]{40}$ ]]
-  SEED_IMAGE="${MIRROR_REGISTRY}/ibu/seed@${SEED_DIGEST}"
   TARGET_SPOKE_NAME=$(printf '%s' "${TARGET_SPOKE_CLUSTER}" | tr -d "[]'\" ")
   [[ "${TARGET_SPOKE_NAME}" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]]
 }
 
 restore_target_inventory() {
-  local name
+  local name prefix=target-
+  if [[ ${IBU_ARM_IBX:-false} == true ]]; then prefix=""; fi
   INVENTORY_PATH=/eco-ci-cd/inventories/ocp-deployment
   mkdir -p "${INVENTORY_PATH}/group_vars" "${INVENTORY_PATH}/host_vars"
   for name in all bastions; do
-    cp "${SHARED_DIR}/target-${name}" "${INVENTORY_PATH}/group_vars/${name}"
+    cp "${SHARED_DIR}/${prefix}${name}" "${INVENTORY_PATH}/group_vars/${name}"
   done
-  cp "${SHARED_DIR}/target-bastion" "${INVENTORY_PATH}/host_vars/bastion"
+  cp "${SHARED_DIR}/${prefix}bastion" "${INVENTORY_PATH}/host_vars/bastion"
 }
 
 create_work_directories() {
@@ -76,11 +102,21 @@ redact_bastion() {
 }
 
 prepare_launcher() {
-  local site_config_url="${ZTP_GIT_REPO%.git}/-/raw/${GIT_REVISION}/${VERSION}/${TARGET_SPOKE_NAME}/clusterinstance"
+  local site_path="${ZTP_TARGET_CLUSTERS_PATH:-${VERSION}/${TARGET_SPOKE_NAME}/clusterinstance}"
+  local bmc_vars=()
+  if [[ ${IBU_ARM_IBX:-false} == true ]]; then
+    # Supply the spoke credentials privately to the bastion play.
+    local spoke_dir="/var/host_variables/${TARGET_CLUSTER_NAME}/spoke-master0"
+    jq -n --rawfile user "${spoke_dir}/bmc_user" --rawfile password "${spoke_dir}/bmc_password" \
+      '{bmc_user: ($user | rtrimstr("\n")), bmc_password: ($password | rtrimstr("\n"))}' > "${TEMP_DIR}/bmc.json"
+    bmc_vars=(--extra-vars "@${TEMP_DIR}/bmc.json")
+  fi
+  local site_config_url="${ZTP_GIT_REPO%.git}/-/raw/${GIT_REVISION}/${site_path}"
   cd /eco-ci-cd
   ansible-playbook ./playbooks/ran/ibi-preinstall-stage.yml \
     -i "${INVENTORY_PATH}/build-inventory.py" \
     --limit bastion \
+    "${bmc_vars[@]}" \
     --extra-vars ibi_preinstall_phase=prepare \
     --extra-vars "ibi_hub_kubeconfig=/home/telcov10n/project/generated/${TARGET_CLUSTER_NAME}/auth/kubeconfig" \
     --extra-vars "ibi_seed_image=${SEED_IMAGE}" \
@@ -121,10 +157,10 @@ main() {
   fi
 
   cd /eco-ci-cd
-  validate_inputs
   restore_target_inventory
   create_work_directories
   configure_ansible
+  validate_inputs
   prepare_launcher
   run_preinstall
 

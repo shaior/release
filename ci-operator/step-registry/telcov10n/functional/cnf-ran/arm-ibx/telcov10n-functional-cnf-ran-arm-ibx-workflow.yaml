@@ -4,7 +4,7 @@ workflow:
     Deploy the ARM seed SNO and generate its seed image in the disconnected
     registry. Resolve and mirror the target release, then reinstall the same
     spoke at that version using the target ZTP configuration and upgrade it
-    in place with the generated seed image.
+    in place with the generated seed image. After cleanup, run IBI preinstall on the spoke.
   steps:
     pre:
     # Hub setup — kni-qe-133 deployed at VERSION.
@@ -23,3 +23,4 @@ workflow:
     test:
     - ref: telcov10n-functional-cnf-ran-ibu-eco-gotests-upgrade
     - ref: telcov10n-functional-cnf-ran-arm-ibx-cleanup
+    - ref: telcov10n-functional-cnf-ran-arm-ibx-target-preinstall
